@@ -55,10 +55,6 @@ import {MenuTooltip} from '../inputs/tooltip';
 import {MessageDialog} from '../inputs/message-dialog';
 import {IconButtonUnfilledContainer} from '../inputs/icon-button';
 import {formatNumberAsHex} from 'src/utils/format';
-import {
-  getDesignDefinitionVersion,
-  updateDesignDefinitionVersion,
-} from 'src/store/settingsSlice';
 import {useTranslation} from 'react-i18next';
 import {detectDefinitionVersion} from 'src/utils/definition-detector';
 
@@ -264,27 +260,47 @@ export const DesignTab: FC = () => {
   const {t} = useTranslation();
   const dispatch = useDispatch();
   const localDefinitions = Object.values(useAppSelector(getCustomDefinitions));
-  const definitionVersion = useAppSelector(getDesignDefinitionVersion);
   const selectedDefinitionIndex = useAppSelector(getSelectedDefinitionIndex);
   const showMatrix = useAppSelector(getShowMatrix);
   const [errors, setErrors] = useState<string[]>([]);
-  const versionDefinitions: DefinitionVersionMap[] = useMemo(
-    () =>
-      localDefinitions.filter(
-        (definitionMap) => definitionMap[definitionVersion],
-      ),
-    [localDefinitions, definitionVersion],
-  );
 
-  const options = versionDefinitions.map((definitionMap, index) => ({
-    label: definitionMap[definitionVersion].name,
+  // Flatten all definitions (both V2 and V3) into a single list with version info
+  type FlattenedDefinition = {
+    definitionMap: DefinitionVersionMap;
+    version: DefinitionVersion;
+    definition: VIADefinitionV2 | VIADefinitionV3;
+  };
+
+  const allDefinitions: FlattenedDefinition[] = useMemo(() => {
+    const result: FlattenedDefinition[] = [];
+    for (const definitionMap of localDefinitions) {
+      if (definitionMap.v3) {
+        result.push({
+          definitionMap,
+          version: 'v3',
+          definition: definitionMap.v3,
+        });
+      }
+      if (definitionMap.v2) {
+        result.push({
+          definitionMap,
+          version: 'v2',
+          definition: definitionMap.v2,
+        });
+      }
+    }
+    return result;
+  }, [localDefinitions]);
+
+  const options = allDefinitions.map((item, index) => ({
+    label: `${item.definition.name} (${item.version.toUpperCase()})`,
     value: index.toString(),
   }));
 
   const flexRef = useRef(null);
-  const definition =
-    versionDefinitions[selectedDefinitionIndex] &&
-    versionDefinitions[selectedDefinitionIndex][definitionVersion];
+  const selectedItem = allDefinitions[selectedDefinitionIndex];
+  const definition = selectedItem?.definition;
+  const definitionVersion = selectedItem?.version ?? 'v3';
   const uploadButton = useRef<HTMLInputElement>();
   return (
     <DesignPane
@@ -353,17 +369,6 @@ export const DesignTab: FC = () => {
                 </AccentUploadButton>
               </Detail>
             </ControlRow>
-            <ControlRow>
-              <Label>{t('Use V2 definitions (deprecated)')}</Label>
-              <Detail>
-                <AccentSlider
-                  isChecked={definitionVersion === 'v2'}
-                  onChange={(val) =>
-                    dispatch(updateDesignDefinitionVersion(val ? 'v2' : 'v3'))
-                  }
-                />
-              </Detail>
-            </ControlRow>
             {definition && (
               <>
                 <ControlRow>
@@ -417,26 +422,25 @@ export const DesignTab: FC = () => {
             <ControlRow>
               <Label>{t('Draft Definitions')}</Label>
               <Detail>
-                {Object.values(versionDefinitions).length} {t('Definitions')}
+                {allDefinitions.length} {t('Definitions')}
               </Detail>
             </ControlRow>
-            {versionDefinitions.map((definition) => {
+            {allDefinitions.map((item) => {
               return (
                 <IndentedControlRow
-                  key={`${definitionVersion}-${definition[definitionVersion].vendorProductId}`}
+                  key={`${item.version}-${item.definition.vendorProductId}`}
                 >
-                  <SubLabel>{definition[definitionVersion].name}</SubLabel>
+                  <SubLabel>
+                    {item.definition.name} ({item.version.toUpperCase()})
+                  </SubLabel>
                   <Detail>
-                    {formatNumberAsHex(
-                      definition[definitionVersion].vendorProductId,
-                      8,
-                    )}
+                    {formatNumberAsHex(item.definition.vendorProductId, 8)}
                     <IconButtonUnfilledContainer
                       onClick={() => {
                         dispatch(
                           unloadCustomDefinition({
-                            id: definition[definitionVersion].vendorProductId,
-                            version: definitionVersion,
+                            id: item.definition.vendorProductId,
+                            version: item.version,
                           }),
                         );
                       }}
