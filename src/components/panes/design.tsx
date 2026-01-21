@@ -60,6 +60,7 @@ import {
   updateDesignDefinitionVersion,
 } from 'src/store/settingsSlice';
 import {useTranslation} from 'react-i18next';
+import {detectDefinitionVersion} from 'src/utils/definition-detector';
 
 let designWarningSeen = Number(localStorage.getItem('designWarningSeen') || 0);
 let hideDesignWarning =
@@ -131,74 +132,108 @@ const isVIADefinition = (
   return isVIADefinitionV2(definition) || isVIADefinitionV3(definition);
 };
 
-// TODO: move this inside function component and then use the closured dispatch?
+/**
+ * Imports definition files with automatic version detection.
+ * Groups files by detected version and processes them separately.
+ */
 function importDefinitions(
   files: File[],
-  version: DefinitionVersion,
   dispatch: Dispatch<any>,
   setErrors: (errors: string[]) => void,
 ) {
   Promise.all(files.map(makeReaderPromise)).then((results) => {
-    let errors: string[] = [];
+    const errors: string[] = [];
     setErrors([]);
-    const definitions = results
-      .map(([fileName, result]) => {
-        if (errors.length > 0) {
-          return null;
+
+    // Group definitions by detected version
+    const v2Definitions: (VIADefinitionV2 | VIADefinitionV3)[] = [];
+    const v3Definitions: (VIADefinitionV2 | VIADefinitionV3)[] = [];
+
+    for (const [fileName, result] of results) {
+      try {
+        const res = JSON.parse(result.toString());
+
+        // Auto-detect version
+        const detection = detectDefinitionVersion(res);
+
+        if (!detection.isValid || !detection.version) {
+          errors.push(`${fileName}: ${detection.error || 'Unknown format'}`);
+          continue;
         }
-        try {
-          const res = JSON.parse(result.toString());
-          const isValid =
-            version === 'v2'
-              ? isKeyboardDefinitionV2(res) || isVIADefinitionV2(res)
-              : isKeyboardDefinitionV3(res) || isVIADefinitionV3(res);
-          if (isValid) {
-            const definition =
-              version === 'v2'
-                ? isVIADefinitionV2(res)
-                  ? res
-                  : keyboardDefinitionV2ToVIADefinitionV2(res)
-                : isVIADefinitionV3(res)
-                ? res
-                : keyboardDefinitionV3ToVIADefinitionV3(res);
-            return definition;
-          } else {
-            errors = (
-              version === 'v2'
-                ? isKeyboardDefinitionV2.errors ||
-                  isVIADefinitionV2.errors ||
-                  []
-                : isKeyboardDefinitionV3.errors ||
-                  isVIADefinitionV3.errors ||
-                  []
-            ).map(
-              (e) =>
-                `${fileName} ${e.dataPath ? e.dataPath + ': ' : 'Object: '}${
-                  e.message
-                }`,
-            );
-          }
-        } catch (err: any) {
-          if (err.name) {
-            errors.push(`${err.name}: ${err.message}`);
-          } else {
-            errors.push(`${err}`);
-          }
+
+        const version = detection.version;
+
+        // Convert to VIA definition format
+        const definition =
+          version === 'v2'
+            ? isVIADefinitionV2(res)
+              ? res
+              : keyboardDefinitionV2ToVIADefinitionV2(res)
+            : isVIADefinitionV3(res)
+            ? res
+            : keyboardDefinitionV3ToVIADefinitionV3(res);
+
+        // Add to appropriate version group
+        if (version === 'v2') {
+          v2Definitions.push(definition);
+        } else {
+          v3Definitions.push(definition);
         }
-      })
-      .filter(isVIADefinition);
+      } catch (err: any) {
+        if (err.name) {
+          errors.push(`${err.name}: ${err.message}`);
+        } else {
+          errors.push(`${err}`);
+        }
+      }
+    }
 
     if (errors.length) {
       setErrors(errors);
-    } else {
-      dispatch(loadCustomDefinitions({definitions, version}));
-      dispatch(storeCustomDefinitions({definitions, version}));
+      return;
+    }
+
+    // Process V2 definitions
+    if (v2Definitions.length > 0) {
+      const validV2Definitions = v2Definitions.filter(isVIADefinition);
       dispatch(
-        ensureSupportedIds({
-          productIds: definitions.map((d) => d.vendorProductId),
-          version,
+        loadCustomDefinitions({definitions: validV2Definitions, version: 'v2'}),
+      );
+      dispatch(
+        storeCustomDefinitions({
+          definitions: validV2Definitions,
+          version: 'v2',
         }),
       );
+      dispatch(
+        ensureSupportedIds({
+          productIds: validV2Definitions.map((d) => d.vendorProductId),
+          version: 'v2',
+        }),
+      );
+    }
+
+    // Process V3 definitions
+    if (v3Definitions.length > 0) {
+      const validV3Definitions = v3Definitions.filter(isVIADefinition);
+      dispatch(
+        loadCustomDefinitions({definitions: validV3Definitions, version: 'v3'}),
+      );
+      dispatch(
+        storeCustomDefinitions({
+          definitions: validV3Definitions,
+          version: 'v3',
+        }),
+      );
+      dispatch(
+        ensureSupportedIds({
+          productIds: validV3Definitions.map((d) => d.vendorProductId),
+          version: 'v3',
+        }),
+      );
+    }
+
+    if (v2Definitions.length > 0 || v3Definitions.length > 0) {
       dispatch(selectDevice(null));
       dispatch(reloadConnectedDevices());
     }
@@ -207,7 +242,6 @@ function importDefinitions(
 
 function onDrop(
   evt: DragEvent<HTMLElement>,
-  version: DefinitionVersion,
   dispatch: Dispatch<any>,
   setErrors: (errors: string[]) => void,
 ) {
@@ -221,7 +255,7 @@ function onDrop(
       .map((item) => item.getAsFile()) // Use DataTransferItemList interface to access the file(s)
       .filter((item) => item !== null);
     if (items.length) {
-      importDefinitions(items as File[], version, dispatch, setErrors);
+      importDefinitions(items as File[], dispatch, setErrors);
     }
   }
 }
@@ -280,9 +314,7 @@ export const DesignTab: FC = () => {
             onClick={() => {
               uploadButton.current && uploadButton.current.click();
             }}
-            onDrop={(evt) =>
-              onDrop(evt, definitionVersion, dispatch, setErrors)
-            }
+            onDrop={(evt) => onDrop(evt, dispatch, setErrors)}
             onDragOver={(evt) => {
               evt.dataTransfer.effectAllowed = 'copyMove';
               evt.dataTransfer.dropEffect = 'copy';
@@ -314,12 +346,7 @@ export const DesignTab: FC = () => {
                   multiple
                   inputRef={uploadButton}
                   onLoad={(files) => {
-                    importDefinitions(
-                      Array.from(files),
-                      definitionVersion,
-                      dispatch,
-                      setErrors,
-                    );
+                    importDefinitions(Array.from(files), dispatch, setErrors);
                   }}
                 >
                   {t('Load')}
