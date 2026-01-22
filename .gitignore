@@ -5,4 +5,5 @@ build
 node_modules
 public/definitions
 dist
-dist-ssrbun.lockb
+dist-ssr
+bun.lockb
