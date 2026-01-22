@@ -1,4 +1,4 @@
-import {useState, FC, useRef, Dispatch, DragEvent, useMemo} from 'react';
+import {useState, FC, useRef, Dispatch, DragEvent, useMemo, useEffect} from 'react';
 import {Pane} from './pane';
 import styled from 'styled-components';
 import {ErrorMessage} from '../styled';
@@ -55,11 +55,8 @@ import {MenuTooltip} from '../inputs/tooltip';
 import {MessageDialog} from '../inputs/message-dialog';
 import {IconButtonUnfilledContainer} from '../inputs/icon-button';
 import {formatNumberAsHex} from 'src/utils/format';
-import {
-  getDesignDefinitionVersion,
-  updateDesignDefinitionVersion,
-} from 'src/store/settingsSlice';
 import {useTranslation} from 'react-i18next';
+import {detectDefinitionVersion} from 'src/utils/definition-detector';
 
 let designWarningSeen = Number(localStorage.getItem('designWarningSeen') || 0);
 let hideDesignWarning =
@@ -131,74 +128,108 @@ const isVIADefinition = (
   return isVIADefinitionV2(definition) || isVIADefinitionV3(definition);
 };
 
-// TODO: move this inside function component and then use the closured dispatch?
+/**
+ * Imports definition files with automatic version detection.
+ * Groups files by detected version and processes them separately.
+ */
 function importDefinitions(
   files: File[],
-  version: DefinitionVersion,
   dispatch: Dispatch<any>,
   setErrors: (errors: string[]) => void,
 ) {
   Promise.all(files.map(makeReaderPromise)).then((results) => {
-    let errors: string[] = [];
+    const errors: string[] = [];
     setErrors([]);
-    const definitions = results
-      .map(([fileName, result]) => {
-        if (errors.length > 0) {
-          return null;
+
+    // Group definitions by detected version
+    const v2Definitions: (VIADefinitionV2 | VIADefinitionV3)[] = [];
+    const v3Definitions: (VIADefinitionV2 | VIADefinitionV3)[] = [];
+
+    for (const [fileName, result] of results) {
+      try {
+        const res = JSON.parse(result.toString());
+
+        // Auto-detect version
+        const detection = detectDefinitionVersion(res);
+
+        if (!detection.isValid || !detection.version) {
+          errors.push(`${fileName}: ${detection.error || 'Unknown format'}`);
+          continue;
         }
-        try {
-          const res = JSON.parse(result.toString());
-          const isValid =
-            version === 'v2'
-              ? isKeyboardDefinitionV2(res) || isVIADefinitionV2(res)
-              : isKeyboardDefinitionV3(res) || isVIADefinitionV3(res);
-          if (isValid) {
-            const definition =
-              version === 'v2'
-                ? isVIADefinitionV2(res)
-                  ? res
-                  : keyboardDefinitionV2ToVIADefinitionV2(res)
-                : isVIADefinitionV3(res)
-                ? res
-                : keyboardDefinitionV3ToVIADefinitionV3(res);
-            return definition;
-          } else {
-            errors = (
-              version === 'v2'
-                ? isKeyboardDefinitionV2.errors ||
-                  isVIADefinitionV2.errors ||
-                  []
-                : isKeyboardDefinitionV3.errors ||
-                  isVIADefinitionV3.errors ||
-                  []
-            ).map(
-              (e) =>
-                `${fileName} ${e.dataPath ? e.dataPath + ': ' : 'Object: '}${
-                  e.message
-                }`,
-            );
-          }
-        } catch (err: any) {
-          if (err.name) {
-            errors.push(`${err.name}: ${err.message}`);
-          } else {
-            errors.push(`${err}`);
-          }
+
+        const version = detection.version;
+
+        // Convert to VIA definition format
+        const definition =
+          version === 'v2'
+            ? isVIADefinitionV2(res)
+              ? res
+              : keyboardDefinitionV2ToVIADefinitionV2(res)
+            : isVIADefinitionV3(res)
+            ? res
+            : keyboardDefinitionV3ToVIADefinitionV3(res);
+
+        // Add to appropriate version group
+        if (version === 'v2') {
+          v2Definitions.push(definition);
+        } else {
+          v3Definitions.push(definition);
         }
-      })
-      .filter(isVIADefinition);
+      } catch (err: any) {
+        if (err.name) {
+          errors.push(`${err.name}: ${err.message}`);
+        } else {
+          errors.push(`${err}`);
+        }
+      }
+    }
 
     if (errors.length) {
       setErrors(errors);
-    } else {
-      dispatch(loadCustomDefinitions({definitions, version}));
-      dispatch(storeCustomDefinitions({definitions, version}));
+      return;
+    }
+
+    // Process V2 definitions
+    if (v2Definitions.length > 0) {
+      const validV2Definitions = v2Definitions.filter(isVIADefinition);
       dispatch(
-        ensureSupportedIds({
-          productIds: definitions.map((d) => d.vendorProductId),
-          version,
+        loadCustomDefinitions({definitions: validV2Definitions, version: 'v2'}),
+      );
+      dispatch(
+        storeCustomDefinitions({
+          definitions: validV2Definitions,
+          version: 'v2',
         }),
       );
+      dispatch(
+        ensureSupportedIds({
+          productIds: validV2Definitions.map((d) => d.vendorProductId),
+          version: 'v2',
+        }),
+      );
+    }
+
+    // Process V3 definitions
+    if (v3Definitions.length > 0) {
+      const validV3Definitions = v3Definitions.filter(isVIADefinition);
+      dispatch(
+        loadCustomDefinitions({definitions: validV3Definitions, version: 'v3'}),
+      );
+      dispatch(
+        storeCustomDefinitions({
+          definitions: validV3Definitions,
+          version: 'v3',
+        }),
+      );
+      dispatch(
+        ensureSupportedIds({
+          productIds: validV3Definitions.map((d) => d.vendorProductId),
+          version: 'v3',
+        }),
+      );
+    }
+
+    if (v2Definitions.length > 0 || v3Definitions.length > 0) {
       dispatch(selectDevice(null));
       dispatch(reloadConnectedDevices());
     }
@@ -207,7 +238,6 @@ function importDefinitions(
 
 function onDrop(
   evt: DragEvent<HTMLElement>,
-  version: DefinitionVersion,
   dispatch: Dispatch<any>,
   setErrors: (errors: string[]) => void,
 ) {
@@ -221,7 +251,7 @@ function onDrop(
       .map((item) => item.getAsFile()) // Use DataTransferItemList interface to access the file(s)
       .filter((item) => item !== null);
     if (items.length) {
-      importDefinitions(items as File[], version, dispatch, setErrors);
+      importDefinitions(items as File[], dispatch, setErrors);
     }
   }
 }
@@ -230,27 +260,63 @@ export const DesignTab: FC = () => {
   const {t} = useTranslation();
   const dispatch = useDispatch();
   const localDefinitions = Object.values(useAppSelector(getCustomDefinitions));
-  const definitionVersion = useAppSelector(getDesignDefinitionVersion);
   const selectedDefinitionIndex = useAppSelector(getSelectedDefinitionIndex);
   const showMatrix = useAppSelector(getShowMatrix);
   const [errors, setErrors] = useState<string[]>([]);
-  const versionDefinitions: DefinitionVersionMap[] = useMemo(
-    () =>
-      localDefinitions.filter(
-        (definitionMap) => definitionMap[definitionVersion],
-      ),
-    [localDefinitions, definitionVersion],
-  );
 
-  const options = versionDefinitions.map((definitionMap, index) => ({
-    label: definitionMap[definitionVersion].name,
+  // Flatten all definitions (both V2 and V3) into a single list with version info
+  type FlattenedDefinition = {
+    definitionMap: DefinitionVersionMap;
+    version: DefinitionVersion;
+    definition: VIADefinitionV2 | VIADefinitionV3;
+  };
+
+  const allDefinitions: FlattenedDefinition[] = useMemo(() => {
+    const result: FlattenedDefinition[] = [];
+    for (const definitionMap of localDefinitions) {
+      if (definitionMap.v3) {
+        result.push({
+          definitionMap,
+          version: 'v3',
+          definition: definitionMap.v3,
+        });
+      }
+      if (definitionMap.v2) {
+        result.push({
+          definitionMap,
+          version: 'v2',
+          definition: definitionMap.v2,
+        });
+      }
+    }
+    return result;
+  }, [localDefinitions]);
+
+  const options = allDefinitions.map((item, index) => ({
+    label: `${item.definition.name} (${item.version.toUpperCase()})`,
     value: index.toString(),
   }));
 
+  // Ensure selectedDefinitionIndex is valid when definitions change
+  const validIndex = useMemo(() => {
+    if (allDefinitions.length === 0) return -1;
+    if (selectedDefinitionIndex < 0 || selectedDefinitionIndex >= allDefinitions.length) {
+      return 0; // Default to first definition if index is out of bounds
+    }
+    return selectedDefinitionIndex;
+  }, [allDefinitions.length, selectedDefinitionIndex]);
+
+  // Sync Redux state if the index was clamped
+  useEffect(() => {
+    if (validIndex !== selectedDefinitionIndex && validIndex >= 0) {
+      dispatch(updateSelectedDefinitionIndex(validIndex));
+    }
+  }, [validIndex, selectedDefinitionIndex, dispatch]);
+
   const flexRef = useRef(null);
-  const definition =
-    versionDefinitions[selectedDefinitionIndex] &&
-    versionDefinitions[selectedDefinitionIndex][definitionVersion];
+  const selectedItem = validIndex >= 0 ? allDefinitions[validIndex] : undefined;
+  const definition = selectedItem?.definition;
+  const definitionVersion = selectedItem?.version ?? 'v3';
   const uploadButton = useRef<HTMLInputElement>();
   return (
     <DesignPane
@@ -280,9 +346,7 @@ export const DesignTab: FC = () => {
             onClick={() => {
               uploadButton.current && uploadButton.current.click();
             }}
-            onDrop={(evt) =>
-              onDrop(evt, definitionVersion, dispatch, setErrors)
-            }
+            onDrop={(evt) => onDrop(evt, dispatch, setErrors)}
             onDragOver={(evt) => {
               evt.dataTransfer.effectAllowed = 'copyMove';
               evt.dataTransfer.dropEffect = 'copy';
@@ -314,27 +378,11 @@ export const DesignTab: FC = () => {
                   multiple
                   inputRef={uploadButton}
                   onLoad={(files) => {
-                    importDefinitions(
-                      Array.from(files),
-                      definitionVersion,
-                      dispatch,
-                      setErrors,
-                    );
+                    importDefinitions(Array.from(files), dispatch, setErrors);
                   }}
                 >
                   {t('Load')}
                 </AccentUploadButton>
-              </Detail>
-            </ControlRow>
-            <ControlRow>
-              <Label>{t('Use V2 definitions (deprecated)')}</Label>
-              <Detail>
-                <AccentSlider
-                  isChecked={definitionVersion === 'v2'}
-                  onChange={(val) =>
-                    dispatch(updateDesignDefinitionVersion(val ? 'v2' : 'v3'))
-                  }
-                />
               </Detail>
             </ControlRow>
             {definition && (
@@ -354,7 +402,7 @@ export const DesignTab: FC = () => {
                           );
                         }
                       }}
-                      value={options[selectedDefinitionIndex]}
+                      value={options[validIndex]}
                       options={options}
                     />
                   </Detail>
@@ -390,26 +438,25 @@ export const DesignTab: FC = () => {
             <ControlRow>
               <Label>{t('Draft Definitions')}</Label>
               <Detail>
-                {Object.values(versionDefinitions).length} {t('Definitions')}
+                {allDefinitions.length} {t('Definitions')}
               </Detail>
             </ControlRow>
-            {versionDefinitions.map((definition) => {
+            {allDefinitions.map((item) => {
               return (
                 <IndentedControlRow
-                  key={`${definitionVersion}-${definition[definitionVersion].vendorProductId}`}
+                  key={`${item.version}-${item.definition.vendorProductId}`}
                 >
-                  <SubLabel>{definition[definitionVersion].name}</SubLabel>
+                  <SubLabel>
+                    {item.definition.name} ({item.version.toUpperCase()})
+                  </SubLabel>
                   <Detail>
-                    {formatNumberAsHex(
-                      definition[definitionVersion].vendorProductId,
-                      8,
-                    )}
+                    {formatNumberAsHex(item.definition.vendorProductId, 8)}
                     <IconButtonUnfilledContainer
                       onClick={() => {
                         dispatch(
                           unloadCustomDefinition({
-                            id: definition[definitionVersion].vendorProductId,
-                            version: definitionVersion,
+                            id: item.definition.vendorProductId,
+                            version: item.version,
                           }),
                         );
                       }}
