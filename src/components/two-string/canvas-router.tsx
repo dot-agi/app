@@ -1,5 +1,5 @@
 import {useProgress} from '@react-three/drei';
-import {DefinitionVersionMap, KeyColorType} from '@the-via/reader';
+import {KeyColorType} from '@the-via/reader';
 import React, {useCallback, useEffect, useMemo, useRef} from 'react';
 import {shallowEqual} from 'react-redux';
 import {
@@ -13,10 +13,7 @@ import {
   getLoadProgress,
   updateSelectedKey,
 } from 'src/store/keymapSlice';
-import {
-  getDesignDefinitionVersion,
-  getSelectedTheme,
-} from 'src/store/settingsSlice';
+import {getSelectedTheme} from 'src/store/settingsSlice';
 import {getDarkenedColor} from 'src/utils/color-math';
 import {OVERRIDE_HID_CHECK} from 'src/utils/override';
 import {useSize} from 'src/utils/use-size';
@@ -68,19 +65,16 @@ export const CanvasRouter = () => {
   const dimensions = useSize(body);
   const localDefinitions = Object.values(useAppSelector(getCustomDefinitions));
   const selectedDefinition = useAppSelector(getSelectedDefinition);
-  const definitionVersion = useAppSelector(getDesignDefinitionVersion);
   const theme = useAppSelector(getSelectedTheme);
   const accentColor = useMemo(() => theme[KeyColorType.Accent].c, [theme]);
   const showLoader =
     path === '/' && (!selectedDefinition || loadProgress !== 1);
-  const versionDefinitions: DefinitionVersionMap[] = useMemo(
-    () =>
-      localDefinitions.filter(
-        (definitionMap) => definitionMap[definitionVersion],
-      ),
-    [localDefinitions, definitionVersion],
+  // Check if any definitions exist (V2 or V3)
+  const hasAnyDefinitions = useMemo(
+    () => localDefinitions.some((def) => def.v2 || def.v3),
+    [localDefinitions],
   );
-  const hideDesignScene = '/design' === path && !versionDefinitions.length;
+  const hideDesignScene = '/design' === path && !hasAnyDefinitions;
   const hideConfigureScene =
     '/' === path &&
     (!selectedDefinition || (loadProgress + progress / 100) / 2 !== 1);

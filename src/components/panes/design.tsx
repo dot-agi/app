@@ -1,4 +1,4 @@
-import {useState, FC, useRef, Dispatch, DragEvent, useMemo} from 'react';
+import {useState, FC, useRef, Dispatch, DragEvent, useMemo, useEffect} from 'react';
 import {Pane} from './pane';
 import styled from 'styled-components';
 import {ErrorMessage} from '../styled';
@@ -297,8 +297,24 @@ export const DesignTab: FC = () => {
     value: index.toString(),
   }));
 
+  // Ensure selectedDefinitionIndex is valid when definitions change
+  const validIndex = useMemo(() => {
+    if (allDefinitions.length === 0) return -1;
+    if (selectedDefinitionIndex < 0 || selectedDefinitionIndex >= allDefinitions.length) {
+      return 0; // Default to first definition if index is out of bounds
+    }
+    return selectedDefinitionIndex;
+  }, [allDefinitions.length, selectedDefinitionIndex]);
+
+  // Sync Redux state if the index was clamped
+  useEffect(() => {
+    if (validIndex !== selectedDefinitionIndex && validIndex >= 0) {
+      dispatch(updateSelectedDefinitionIndex(validIndex));
+    }
+  }, [validIndex, selectedDefinitionIndex, dispatch]);
+
   const flexRef = useRef(null);
-  const selectedItem = allDefinitions[selectedDefinitionIndex];
+  const selectedItem = validIndex >= 0 ? allDefinitions[validIndex] : undefined;
   const definition = selectedItem?.definition;
   const definitionVersion = selectedItem?.version ?? 'v3';
   const uploadButton = useRef<HTMLInputElement>();
@@ -386,7 +402,7 @@ export const DesignTab: FC = () => {
                           );
                         }
                       }}
-                      value={options[selectedDefinitionIndex]}
+                      value={options[validIndex]}
                       options={options}
                     />
                   </Detail>
