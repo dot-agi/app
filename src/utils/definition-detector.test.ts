@@ -226,4 +226,104 @@ describe('detectDefinitionVersion', () => {
       expect(result.isValid).toBe(true);
     });
   });
+
+  describe('Real-world Definition Formats', () => {
+    it('should detect V3 definition with menus array (common format)', () => {
+      // Similar to real keyboard definitions with RGB matrix menus
+      const v3WithMenus = {
+        name: 'Akko 5108',
+        vendorId: '0xFFFE',
+        productId: '0x000D',
+        matrix: {rows: 6, cols: 21},
+        firmwareVersion: 1,
+        keycodes: ['qmk_lighting'],
+        menus: ['qmk_rgb_matrix'],
+        layouts: {
+          keymap: [
+            [{c: '#777777'}, '0,0', {x: 1, c: '#aaaaaa'}, '0,1', '0,2', '0,3', '0,4'],
+          ],
+        },
+      };
+      const result = detectDefinitionVersion(v3WithMenus);
+      expect(result.version).toBe('v3');
+      expect(result.isValid).toBe(true);
+    });
+
+    it('should detect V2 definition with lighting property', () => {
+      // V2 definitions use "lighting" instead of "menus"
+      const v2WithLighting = {
+        name: 'akb/ogr',
+        vendorId: '0x414B',
+        productId: '0x4F47',
+        matrix: {rows: 5, cols: 18},
+        lighting: 'none',
+        layouts: {
+          keymap: [
+            [{c: '#777777'}, '0,0', '0,1', {c: '#cccccc'}, '0,2', '0,3', '0,4'],
+          ],
+        },
+      };
+      const result = detectDefinitionVersion(v2WithLighting);
+      expect(result.version).toBe('v2');
+      expect(result.isValid).toBe(true);
+    });
+
+    it('should correctly distinguish V2 and V3 with similar structures', () => {
+      // Both have similar base properties, but V3 has firmwareVersion
+      const baseDefinition = {
+        name: 'Test Keyboard',
+        vendorId: '0x1234',
+        productId: '0x5678',
+        matrix: {rows: 4, cols: 12},
+        layouts: {
+          keymap: [['0,0', '0,1', '0,2']],
+        },
+      };
+
+      // V2 variant with lighting
+      const v2Variant = {...baseDefinition, lighting: 'none'};
+      const v2Result = detectDefinitionVersion(v2Variant);
+      expect(v2Result.version).toBe('v2');
+
+      // V3 variant with firmwareVersion
+      const v3Variant = {...baseDefinition, firmwareVersion: 1};
+      const v3Result = detectDefinitionVersion(v3Variant);
+      expect(v3Result.version).toBe('v3');
+    });
+
+    it('should handle V3 with custom menus object', () => {
+      const v3WithCustomMenus = {
+        name: 'Custom Menu Keyboard',
+        vendorId: '0xABCD',
+        productId: '0x1234',
+        firmwareVersion: 2,
+        matrix: {rows: 5, cols: 15},
+        keycodes: ['qmk_lighting'],
+        menus: [
+          {
+            label: 'Lighting',
+            content: [
+              {
+                label: 'Backlight',
+                content: [
+                  {
+                    label: 'Brightness',
+                    type: 'range',
+                    options: [0, 200],
+                    content: ['id_qmk_rgb_matrix_brightness', 3, 1],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        layouts: {
+          keymap: [['0,0']],
+        },
+      };
+      const result = detectDefinitionVersion(v3WithCustomMenus);
+      expect(result.version).toBe('v3');
+      expect(result.isValid).toBe(true);
+    });
+  });
 });
